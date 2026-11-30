@@ -1,9 +1,10 @@
 id = "io.gizlet.ppsspp"
 name = "PPSSPP"
-version = "1.20.4.2"
+version = "1.20.4.3"
+kind = "app"
 category = "app"
 description = "PPSSPP 1.20.4, the PSP emulator, built from its upstream source for the R36S. Open the PSP games you already own."
-tags = ["emulator", "psp", "retro", "gamepad"]
+subcategories = ["emulator"]
 color = "#1F5F8B"
 license = "GPL-2.0-or-later"
 runtime = 1
