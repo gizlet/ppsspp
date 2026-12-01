@@ -12,7 +12,7 @@ if len(packages) != 1:
     sys.exit(f"{source}: expected one [[packages]] entry, found {len(packages)}")
 
 manifest = {"schema": 1}
-for key in ("id", "name", "names", "version", "description", "descriptions", "color"):
+for key in ("id", "name", "names", "version", "description", "descriptions", "category", "color"):
     if key in gizlet:
         manifest[key] = gizlet[key]
 manifest["runtime"] = gizlet.get("runtime", 1)
