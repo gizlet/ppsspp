@@ -32,7 +32,7 @@ Display, sound and the physical controls need an R36S to verify.
 
 ## Release
 
-Change `version` in [`gizlet.toml`](gizlet.toml) and merge to `main`. The version is PPSSPP's plus a package revision (`1.20.4.1`). CI builds and tests on GitHub's ARM64 runner, publishes the GitHub Release and indexes it in the Gizlet Store, then attaches `NOTICE.md` and the corresponding source archive to the release.
+`version` in [`gizlet.toml`](gizlet.toml) is the upstream PPSSPP version plus a packaging revision, such as `1.20.4.5`. Each push to `main` builds and tests on GitHub's ARM64 runner and publishes `v<version>-dev.<run number>` as a GitHub pre-release on the Store's dev channel. To publish a stable release, push the tag `v<version>` on a commit in `main` with that version, then raise the packaging revision for subsequent development builds. Both channels attach the versioned notice and corresponding source archive to the GitHub Release. Pull requests build and test through the existing `/ci` check.
 
 `publish = false` in `gizlet.toml` keeps PPSSPP out of the Store's search, Explore and featured lists: its Store status is `unpublished`. Emulation Center installs and updates it by its repository, `github.com/gizlet/ppsspp`, and so does any link to it.
 
