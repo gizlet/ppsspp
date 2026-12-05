@@ -1,0 +1,23 @@
+#!/bin/sh
+# Queries the host Gizlet launcher for resolved input mappings and prints its
+# KEY=VALUE output. Exits non-zero when gizlet is missing, older than
+# `gizlet input resolve`, or returns unexpected output.
+set -eu
+
+if [ $# -ge 1 ]; then
+    gizlet=$1
+elif [ -x /usr/bin/gizlet ]; then
+    gizlet=/usr/bin/gizlet
+else
+    gizlet=$(command -v gizlet 2>/dev/null || true)
+fi
+[ -n "$gizlet" ] && [ -x "$gizlet" ] || exit 1
+
+out=$("$gizlet" input resolve --sh 2>/dev/null) || exit 1
+nl='
+'
+case $nl$out$nl in
+    *"${nl}GIZLET_INPUT_VERSION=1${nl}"*) ;;
+    *) exit 1 ;;
+esac
+printf '%s\n' "$out"

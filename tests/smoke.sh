@@ -22,6 +22,10 @@ done
 # PPSSPP's free replacement fonts, which games that draw with the PSP's
 # system fonts need.
 [ -f /usr/lib/ppsspp/assets/flash0/font/ltn0.pgf ] || { echo 'the replacement fonts are missing' >&2; exit 1; }
+[ -x /usr/share/gizlet-ppsspp/apply-input ] || { echo 'apply-input helper is missing' >&2; exit 1; }
+if [ -f /tmp/input.sh ]; then
+    /bin/sh /tmp/input.sh --runtime /usr/share/gizlet-ppsspp
+fi
 
 set -- cpu/cpu_alu/cpu_alu cpu/fpu/fpu cpu/lsu/lsu
 for mode in -j --ir; do

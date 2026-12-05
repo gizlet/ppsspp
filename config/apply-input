@@ -1,0 +1,323 @@
+#!/bin/sh
+# apply-input INI_FILE CONTROLS_FILE [INPUT_FILE]
+#
+# Applies resolved Gizlet device-input settings (from `gizlet input resolve --sh`)
+# to PPSSPP's ppsspp.ini (ButtonPreference, AnalogDeadzone) and controls.ini
+# ([ControlMapping]). When INPUT_FILE is omitted or unreadable, Gizlet defaults
+# are applied. Preserves other sections and user-added keys in both files.
+set -eu
+
+ini=$1
+controls=$2
+input_file=${3:-}
+share=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+
+mkdir -p "$(dirname -- "$ini")" "$(dirname -- "$controls")"
+[ -e "$ini" ] || : > "$ini"
+
+resolved_input=
+if [ -n "$input_file" ] && [ -r "$input_file" ]; then
+    resolved_input=$input_file
+fi
+
+# Parse swap flag and left-stick deadzone without eval.
+swap_ab=0
+deadzone=0.2
+if [ -n "$resolved_input" ]; then
+    cr=$(printf '\r')
+    while IFS= read -r line || [ -n "$line" ]; do
+        line=${line%"$cr"}
+        case $line in
+            GIZLET_SWAP_AB_RESOLVED=*) swap_ab=${line#*=} ;;
+            GIZLET_DEADZONE_LEFT=*) deadzone=${line#*=} ;;
+        esac
+    done < "$resolved_input"
+fi
+
+case $swap_ab in
+    1) button_pref=1 ;;
+    *) swap_ab=0; button_pref=0 ;;
+esac
+
+deadzone=$(LC_ALL=C DEADZONE="$deadzone" awk 'BEGIN {
+    dz = ENVIRON["DEADZONE"]
+    if (dz ~ /^[0-9]+(\.[0-9]+)?$/ && (dz + 0) >= 0 && (dz + 0) <= 0.9)
+        print dz
+    else
+        print "0.2"
+}')
+
+"$share/set-ini" "$ini" SystemParam ButtonPreference "$button_pref"
+"$share/set-ini" "$ini" Control AnalogDeadzone "$deadzone"
+
+src=/dev/null
+if [ -r "$controls" ]; then
+    src=$controls
+fi
+tmp=$controls.new
+
+LC_ALL=C BOM=$(printf '\357\273\277') INPUT_FILE="$resolved_input" SWAP_AB="$swap_ab" awk '
+    function trim(s) {
+        sub(/^[ \t]+/, "", s)
+        sub(/[ \t]+$/, "", s)
+        return s
+    }
+
+    function append_code(key, code) {
+        if (code == "") return
+        if ((key SUBSEP code) in seen_binding) return
+        seen_binding[key SUBSEP code] = 1
+        used_code[code] = 1
+        if (val[key] == "") val[key] = code
+        else val[key] = val[key] "," code
+    }
+
+    function append_list(key, csv, table,    parts, n, i, tok) {
+        if (csv == "") return
+        n = split(csv, parts, ",")
+        for (i = 1; i <= n; i++) {
+            tok = trim(parts[i])
+            if (tok == "" || !(tok in table)) continue
+            append_code(key, table[tok])
+        }
+    }
+
+    function bind_button(psp_key, gizlet_btn) {
+        val[psp_key] = ""
+        append_list(psp_key, cfg["GIZLET_GAMEPAD_" gizlet_btn], pad)
+        append_list(psp_key, cfg["GIZLET_KEYBOARD_" gizlet_btn], kb)
+    }
+
+    function bind_axis(psp_key, axis_code, kb_target) {
+        val[psp_key] = ""
+        append_code(psp_key, axis_code)
+        append_list(psp_key, cfg["GIZLET_KEYBOARD_" kb_target], kb)
+    }
+
+    function emit_line(k) {
+        if (val[k] == "") print k " ="
+        else print k " = " val[k]
+    }
+
+    function emit_remaining(    i, k) {
+        for (i = 1; i <= n_managed; i++) {
+            k = order[i]
+            if (!(k in emitted)) {
+                emit_line(k)
+                emitted[k] = 1
+            }
+        }
+    }
+
+    BEGIN {
+        bom = ENVIRON["BOM"]
+        swap_ab = (ENVIRON["SWAP_AB"] == "1") ? 1 : 0
+
+        # SDL2 SDL_GameControllerButton / Axis -> PPSSPP DEVICE_ID_PAD_0 (10)
+        # Matches PPSSPP v1.20.4 SDL/SDLJoystick.cpp and Common/Input/KeyCodes.h.
+        pad["dpad_up"]        = "10-19"
+        pad["dpad_down"]      = "10-20"
+        pad["dpad_left"]      = "10-21"
+        pad["dpad_right"]     = "10-22"
+        pad["south"]          = "10-189"
+        pad["east"]           = "10-190"
+        pad["west"]           = "10-191"
+        pad["north"]          = "10-188"
+        pad["left_shoulder"]  = "10-193"
+        pad["right_shoulder"] = "10-192"
+        pad["left_trigger"]   = "10-4008"
+        pad["right_trigger"]  = "10-4010"
+        pad["back"]           = "10-196"
+        pad["start"]          = "10-197"
+        pad["guide"]          = "10-4"
+        pad["left_stick"]     = "10-106"
+        pad["right_stick"]    = "10-107"
+
+        # W3C KeyboardEvent.code (all 76 gizlet/device-input keys) -> PPSSPP DEVICE_ID_KEYBOARD (1)
+        # Matches PPSSPP v1.20.4 SDL/NKCodeFromSDL.h and Common/Input/KeyCodes.h.
+        kb["KeyA"] = "1-29"; kb["KeyB"] = "1-30"; kb["KeyC"] = "1-31"; kb["KeyD"] = "1-32"
+        kb["KeyE"] = "1-33"; kb["KeyF"] = "1-34"; kb["KeyG"] = "1-35"; kb["KeyH"] = "1-36"
+        kb["KeyI"] = "1-37"; kb["KeyJ"] = "1-38"; kb["KeyK"] = "1-39"; kb["KeyL"] = "1-40"
+        kb["KeyM"] = "1-41"; kb["KeyN"] = "1-42"; kb["KeyO"] = "1-43"; kb["KeyP"] = "1-44"
+        kb["KeyQ"] = "1-45"; kb["KeyR"] = "1-46"; kb["KeyS"] = "1-47"; kb["KeyT"] = "1-48"
+        kb["KeyU"] = "1-49"; kb["KeyV"] = "1-50"; kb["KeyW"] = "1-51"; kb["KeyX"] = "1-52"
+        kb["KeyY"] = "1-53"; kb["KeyZ"] = "1-54"
+        kb["Digit0"] = "1-7";  kb["Digit1"] = "1-8";  kb["Digit2"] = "1-9";  kb["Digit3"] = "1-10"
+        kb["Digit4"] = "1-11"; kb["Digit5"] = "1-12"; kb["Digit6"] = "1-13"; kb["Digit7"] = "1-14"
+        kb["Digit8"] = "1-15"; kb["Digit9"] = "1-16"
+        kb["ArrowUp"] = "1-19"; kb["ArrowDown"] = "1-20"; kb["ArrowLeft"] = "1-21"; kb["ArrowRight"] = "1-22"
+        kb["Enter"] = "1-66"; kb["Space"] = "1-62"; kb["Escape"] = "1-111"
+        kb["Backspace"] = "1-67"; kb["Tab"] = "1-61"
+        kb["Minus"] = "1-69"; kb["Equal"] = "1-70"
+        kb["BracketLeft"] = "1-71"; kb["BracketRight"] = "1-72"; kb["Backslash"] = "1-73"
+        kb["Semicolon"] = "1-74"; kb["Quote"] = "1-75"; kb["Backquote"] = "1-68"
+        kb["Comma"] = "1-55"; kb["Period"] = "1-56"; kb["Slash"] = "1-76"
+        kb["ShiftLeft"] = "1-59"; kb["ShiftRight"] = "1-60"
+        kb["ControlLeft"] = "1-113"; kb["ControlRight"] = "1-114"
+        kb["AltLeft"] = "1-57"; kb["AltRight"] = "1-58"
+        kb["MetaLeft"] = "1-117"; kb["MetaRight"] = "1-118"
+        kb["F1"] = "1-131"; kb["F2"] = "1-132"; kb["F3"] = "1-133"; kb["F4"] = "1-134"
+        kb["F5"] = "1-135"; kb["F6"] = "1-136"; kb["F7"] = "1-137"; kb["F8"] = "1-138"
+        kb["F9"] = "1-139"; kb["F10"] = "1-140"; kb["F11"] = "1-141"; kb["F12"] = "1-142"
+
+        # Gizlet device-input v1 defaults (used when INPUT_FILE is absent or omits a key).
+        cfg["GIZLET_GAMEPAD_UP"]     = "dpad_up"
+        cfg["GIZLET_GAMEPAD_DOWN"]   = "dpad_down"
+        cfg["GIZLET_GAMEPAD_LEFT"]   = "dpad_left"
+        cfg["GIZLET_GAMEPAD_RIGHT"]  = "dpad_right"
+        cfg["GIZLET_GAMEPAD_A"]      = "east"
+        cfg["GIZLET_GAMEPAD_B"]      = "south"
+        cfg["GIZLET_GAMEPAD_X"]      = "north"
+        cfg["GIZLET_GAMEPAD_Y"]      = "west"
+        cfg["GIZLET_GAMEPAD_L1"]     = "left_shoulder"
+        cfg["GIZLET_GAMEPAD_R1"]     = "right_shoulder"
+        cfg["GIZLET_GAMEPAD_L2"]     = "left_trigger"
+        cfg["GIZLET_GAMEPAD_R2"]     = "right_trigger"
+        cfg["GIZLET_GAMEPAD_SELECT"] = "back"
+        cfg["GIZLET_GAMEPAD_START"]  = "start"
+        cfg["GIZLET_GAMEPAD_L3"]     = "left_stick"
+        cfg["GIZLET_GAMEPAD_R3"]     = "right_stick"
+
+        cfg["GIZLET_KEYBOARD_UP"]                = "ArrowUp,KeyW"
+        cfg["GIZLET_KEYBOARD_DOWN"]              = "ArrowDown,KeyS"
+        cfg["GIZLET_KEYBOARD_LEFT"]              = "ArrowLeft,KeyA"
+        cfg["GIZLET_KEYBOARD_RIGHT"]             = "ArrowRight,KeyD"
+        cfg["GIZLET_KEYBOARD_A"]                 = "Space,Enter,KeyK"
+        cfg["GIZLET_KEYBOARD_B"]                 = "Backspace,KeyJ"
+        cfg["GIZLET_KEYBOARD_X"]                 = "KeyI"
+        cfg["GIZLET_KEYBOARD_Y"]                 = "KeyU"
+        cfg["GIZLET_KEYBOARD_L1"]                = "KeyQ"
+        cfg["GIZLET_KEYBOARD_R1"]                = "KeyE"
+        cfg["GIZLET_KEYBOARD_L2"]                = "KeyZ"
+        cfg["GIZLET_KEYBOARD_R2"]                = "KeyC"
+        cfg["GIZLET_KEYBOARD_SELECT"]            = "KeyO"
+        cfg["GIZLET_KEYBOARD_START"]             = "KeyP"
+        cfg["GIZLET_KEYBOARD_L3"]                = ""
+        cfg["GIZLET_KEYBOARD_R3"]                = ""
+        cfg["GIZLET_KEYBOARD_LEFT_STICK_UP"]     = ""
+        cfg["GIZLET_KEYBOARD_LEFT_STICK_DOWN"]   = ""
+        cfg["GIZLET_KEYBOARD_LEFT_STICK_LEFT"]   = ""
+        cfg["GIZLET_KEYBOARD_LEFT_STICK_RIGHT"]  = ""
+        cfg["GIZLET_KEYBOARD_RIGHT_STICK_UP"]    = "KeyR"
+        cfg["GIZLET_KEYBOARD_RIGHT_STICK_DOWN"]  = "KeyF"
+        cfg["GIZLET_KEYBOARD_RIGHT_STICK_LEFT"]  = ""
+        cfg["GIZLET_KEYBOARD_RIGHT_STICK_RIGHT"] = ""
+
+        # Read resolved input file (explicit empty values intentionally unbind).
+        input_path = ENVIRON["INPUT_FILE"]
+        if (input_path != "") {
+            while ((getline line < input_path) > 0) {
+                sub(/\r$/, "", line)
+                eq = index(line, "=")
+                if (eq > 1) {
+                    k = substr(line, 1, eq - 1)
+                    v = substr(line, eq + 1)
+                    if (k ~ /^[A-Za-z_][A-Za-z0-9_]*$/)
+                        cfg[k] = v
+                }
+            }
+            close(input_path)
+        }
+
+        n_managed = split("Up Down Left Right Circle Cross Square Triangle Start Select L R An.Up An.Down An.Left An.Right RightAn.Up RightAn.Down RightAn.Left RightAn.Right Pause Fast-forward", order, " ")
+        for (i = 1; i <= n_managed; i++) managed[order[i]] = 1
+
+        bind_button("Up", "UP")
+        bind_button("Down", "DOWN")
+        bind_button("Left", "LEFT")
+        bind_button("Right", "RIGHT")
+        # Pair ButtonPreference (0 = Circle confirms, 1 = Cross confirms) with A/B
+        # so Gizlet A always confirms, Gizlet B always cancels, and physical east/south
+        # stay Circle/Cross in-game in both default and swapped layouts.
+        if (swap_ab) {
+            bind_button("Circle", "B")
+            bind_button("Cross", "A")
+        } else {
+            bind_button("Circle", "A")
+            bind_button("Cross", "B")
+        }
+        bind_button("Square", "Y")
+        bind_button("Triangle", "X")
+        bind_button("Start", "START")
+        bind_button("Select", "SELECT")
+        bind_button("L", "L1")
+        bind_button("R", "R1")
+
+        bind_axis("An.Up", "10-4003", "LEFT_STICK_UP")
+        bind_axis("An.Down", "10-4002", "LEFT_STICK_DOWN")
+        bind_axis("An.Left", "10-4001", "LEFT_STICK_LEFT")
+        bind_axis("An.Right", "10-4000", "LEFT_STICK_RIGHT")
+        bind_axis("RightAn.Up", "10-4007", "RIGHT_STICK_UP")
+        bind_axis("RightAn.Down", "10-4006", "RIGHT_STICK_DOWN")
+        bind_axis("RightAn.Left", "10-4005", "RIGHT_STICK_LEFT")
+        bind_axis("RightAn.Right", "10-4004", "RIGHT_STICK_RIGHT")
+
+        bind_button("Pause", "L2")
+        bind_button("Fast-forward", "R2")
+
+        # Keep Escape as a keyboard Pause fallback unless Escape is bound elsewhere.
+        if (!("1-111" in used_code))
+            append_code("Pause", "1-111")
+    }
+
+    {
+        if (NR == 1 && bom != "" && substr($0, 1, length(bom)) == bom)
+            $0 = substr($0, length(bom) + 1)
+        sub(/\r$/, "")
+    }
+
+    /^\[/ {
+        if (inside) emit_remaining()
+        rb = index($0, "]")
+        sec = (rb > 2) ? substr($0, 2, rb - 2) : ""
+        inside = (sec == "ControlMapping")
+        if (inside) {
+            if (seen_cm) {
+                in_dup_cm = 1
+                inside = 0
+                next
+            }
+            seen_cm = 1
+        }
+        in_dup_cm = 0
+        print
+        next
+    }
+
+    in_dup_cm { next }
+
+    inside {
+        t = trim($0)
+        if (t != "" && substr(t, 1, 1) != "#") {
+            eq = index($0, "=")
+            if (eq > 1) {
+                k = trim(substr($0, 1, eq - 1))
+                v = trim(substr($0, eq + 1))
+                if (k in managed) {
+                    if (!(k in emitted)) {
+                        emit_line(k)
+                        emitted[k] = 1
+                    }
+                    next
+                }
+                # Clear PPSSPP stock Rewind=Backspace (1-67) when Gizlet uses Backspace.
+                if (k == "Rewind" && v == "1-67" && ("1-67" in used_code)) {
+                    print "Rewind ="
+                    next
+                }
+            }
+        }
+    }
+
+    { print }
+
+    END {
+        if (inside) emit_remaining()
+        if (!seen_cm) {
+            if (NR > 0) print ""
+            print "[ControlMapping]"
+            emit_remaining()
+        }
+    }
+' "$src" > "$tmp"
+mv "$tmp" "$controls"

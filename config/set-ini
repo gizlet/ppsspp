@@ -4,18 +4,31 @@
 set -eu
 file=$1 section=$2 key=$3 value=$4
 tmp=$file.new
-awk -v section="[$section]" -v key="$key" -v value="$value" '
+LC_ALL=C BOM=$(printf '\357\273\277') SECTION="$section" KEY="$key" VALUE="$value" awk '
+    BEGIN {
+        bom = ENVIRON["BOM"]
+        section = ENVIRON["SECTION"]
+        key = ENVIRON["KEY"]
+        value = ENVIRON["VALUE"]
+    }
     function emit() { print key " = " value; done = 1 }
+    {
+        if (NR == 1 && bom != "" && substr($0, 1, length(bom)) == bom)
+            $0 = substr($0, length(bom) + 1)
+        sub(/\r$/, "")
+    }
     /^\[/ {
         if (inside && !done) emit()
-        inside = ($0 == section)
+        rb = index($0, "]")
+        sec = (rb > 2) ? substr($0, 2, rb - 2) : ""
+        inside = (sec == section)
         if (inside) seen = 1
     }
     inside && !done && index($0, key) == 1 && match(substr($0, length(key) + 1), /^[ \t]*=/) { emit(); next }
     { print }
     END {
         if (inside && !done) emit()
-        if (!seen) { print ""; print section; emit() }
+        if (!seen) { if (NR > 0) print ""; print "[" section "]"; emit() }
     }
 ' "$file" > "$tmp"
 mv "$tmp" "$file"

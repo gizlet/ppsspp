@@ -4,6 +4,7 @@
 set -eu
 
 project=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+"$project/tests/input.sh"
 sudo apt-get update -q
 sudo apt-get install -y -q --no-install-recommends mmdebstrap squashfs-tools debian-archive-keyring python3 qemu-user-static
 sudo "$project/scripts/package.sh"

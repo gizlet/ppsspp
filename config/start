@@ -4,12 +4,15 @@
 # with its game browser in the folder for this launch.
 set -eu
 
-ini=$XDG_CONFIG_HOME/ppsspp/PSP/SYSTEM/ppsspp.ini
-mkdir -p "${ini%/*}"
-[ -e "$ini" ] || cp /usr/share/gizlet-ppsspp/ppsspp.ini "$ini"
-set_ini=/usr/share/gizlet-ppsspp/set-ini
-"$set_ini" "$ini" General CurrentDirectory "$GIZLET_PPSSPP_BROWSE"
-"$set_ini" "$ini" General CheckForNewVersion False
-"$set_ini" "$ini" General Language "$GIZLET_PPSSPP_LANGUAGE"
-unset GIZLET_PPSSPP_BROWSE GIZLET_PPSSPP_LANGUAGE
+share=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+system_dir=$XDG_CONFIG_HOME/ppsspp/PSP/SYSTEM
+ini=$system_dir/ppsspp.ini
+controls=$system_dir/controls.ini
+mkdir -p "$system_dir"
+[ -e "$ini" ] || cp "$share/ppsspp.ini" "$ini"
+"$share/set-ini" "$ini" General CurrentDirectory "$GIZLET_PPSSPP_BROWSE"
+"$share/set-ini" "$ini" General CheckForNewVersion False
+"$share/set-ini" "$ini" General Language "$GIZLET_PPSSPP_LANGUAGE"
+"$share/apply-input" "$ini" "$controls" "${GIZLET_PPSSPP_INPUT:-}"
+unset GIZLET_PPSSPP_BROWSE GIZLET_PPSSPP_LANGUAGE GIZLET_PPSSPP_INPUT
 exec /usr/lib/ppsspp/PPSSPPSDL
