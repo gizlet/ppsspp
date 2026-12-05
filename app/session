@@ -82,6 +82,14 @@ mount --bind "$save" "$root/save"
 language=en_US
 case ${GIZLET_LANG:-en} in zh*) language=zh_CN ;; esac
 
+input_file=
+if "$app_dir/bin/resolve-input" > "$root/run/input.sh"; then
+    chmod 644 "$root/run/input.sh"
+    input_file=/run/input.sh
+else
+    rm -f "$root/run/input.sh"
+fi
+
 cd "$root"
 pivot_root . .
 umount --internal-only --no-canonicalize --lazy .
@@ -89,5 +97,6 @@ exec env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
     HOME=/save XDG_CONFIG_HOME=/save/config XDG_RUNTIME_DIR=/tmp LANG=C.UTF-8 \
     SDL_VIDEODRIVER=kmsdrm SDL_AUDIODRIVER=alsa \
     GIZLET_PPSSPP_BROWSE="$browse/" GIZLET_PPSSPP_LANGUAGE="$language" \
+    GIZLET_PPSSPP_INPUT="$input_file" \
     setpriv --reuid=$user --regid=$user --groups="$groups" --no-new-privs --pdeathsig keep \
     /usr/share/gizlet-ppsspp/start
