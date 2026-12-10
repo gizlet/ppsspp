@@ -7,6 +7,8 @@ import zipfile
 
 app, dist = (Path(arg) for arg in sys.argv[1:])
 manifest = json.loads((app / "manifest.json").read_text(encoding="utf-8"))
+if "rootfs" in manifest and not (app / manifest["rootfs"]).is_file():
+    sys.exit(f"{app}: the manifest's rootfs {manifest['rootfs']} is not a file in the package")
 output = dist / "{id}-{version}-{target}-{tier}.gzl".format(**manifest)
 checksums = []
 with zipfile.ZipFile(output, "w", zipfile.ZIP_STORED, allowZip64=False) as archive:

@@ -1,22 +1,72 @@
 #!/bin/sh
 # Runs inside launch's mount and PID namespaces: mounts the runtime as the
 # root, makes the display, controls, sound, the user's folders and PPSSPP's
-# save folder visible in it, then starts PPSSPP as an unprivileged user.
+# save folder visible in it, then starts PPSSPP.
+#
+#   session MODE RUNTIME ROOT SAVE GAMES INPUT
+#
+# MODE root: runs as root; RUNTIME is runtime.sqfs, mounted here, and PPSSPP
+# runs as nobody with the device groups. MODE user: runs as root of a user
+# namespace that maps only the app's user; RUNTIME is where Gizlet OS mounted
+# runtime.sqfs, and PPSSPP keeps the app's user and groups, without the
+# namespace's capabilities. INPUT is resolve-input's output, if it gave one.
 set -eu
 
-app_dir=$1
-root=$2
-save=$3
-games=$4
+mode=$1
+runtime=$2
+root=$3
+save=$4
+games=$5
+input=$6
 user=65534
 
-mount -t squashfs -o loop,ro,nodev,nosuid "$app_dir/runtime.sqfs" "$root"
-mount -t proc -o nosuid,nodev,noexec proc "$root/proc"
+# remount_ro TARGET [FLAGS]: makes the bind mount at TARGET read-only, adding
+# FLAGS. It keeps the nosuid, nodev, noexec and nosymfollow it has: a user
+# namespace may not clear those of a mount from the host. Its atime flags stay
+# as they are on a remount that names none.
+remount_ro() {
+    options=remount,bind,ro${2:+,$2}
+    for option in $(findmnt -n -o VFS-OPTIONS --mountpoint "$1" | tail -n 1 | tr , ' '); do
+        case $option in
+            nosuid | nodev | noexec | nosymfollow) options=$options,$option ;;
+        esac
+    done
+    mount -o "$options" "$1"
+}
+
+# bind_ro SOURCE TARGET: binds SOURCE and the mounts below it, read-only.
+# Without recursive mount attributes, each mount in the tree is made
+# read-only in turn; a failure stops the launch.
+bind_ro() {
+    mount --rbind -o ro=recursive "$1" "$2" 2>/dev/null || {
+        mount --rbind "$1" "$2"
+        findmnt -R -l -n -o TARGET "$2" | while IFS= read -r target; do
+            remount_ro "$target"
+        done
+    }
+}
+
+if [ "$mode" = root ]; then
+    mount -t squashfs -o loop,ro,nodev,nosuid "$runtime" "$root"
+    mount -t proc -o nosuid,nodev,noexec proc "$root/proc"
+else
+    # Gizlet OS mounted it read-only, nodev and nosuid; the bind keeps that.
+    mount --rbind "$runtime" "$root"
+    # A user namespace may not mount a new proc while the host's /proc has
+    # mounts over parts of it that are not empty folders; it gets the host's.
+    mount -t proc -o nosuid,nodev,noexec proc "$root/proc" 2>/dev/null ||
+        mount --rbind /proc "$root/proc"
+fi
 mount -t tmpfs -o nosuid,mode=0755 tmpfs "$root/dev"
 mount -t tmpfs -o nosuid,nodev,mode=1777 tmpfs "$root/tmp"
 mount -t tmpfs -o nosuid,nodev,mode=0755 tmpfs "$root/run"
-mount --bind /sys "$root/sys"
-mount -o remount,bind,ro,nosuid,nodev,noexec "$root/sys"
+if [ "$mode" = root ]; then
+    mount --bind /sys "$root/sys"
+    mount -o remount,bind,ro,nosuid,nodev,noexec "$root/sys"
+else
+    # The mounts below /sys come along: a user namespace may not uncover them.
+    bind_ro /sys "$root/sys"
+fi
 
 for device in null zero random urandom full tty; do
     touch "$root/dev/$device"
@@ -30,13 +80,15 @@ for source in /dev/dri /dev/input /dev/snd /run/udev; do
     [ -d "$source" ] || continue
     mkdir -p "$root$source"
     mount --bind "$source" "$root$source"
-    mount -o remount,bind,ro,nosuid,noexec "$root$source"
+    remount_ro "$root$source" nosuid,noexec
 done
-for device in /dev/dri/card* /dev/dri/renderD* /dev/input/event* /dev/snd/*; do
-    [ -c "$device" ] || continue
-    group=$(stat -c '%g' "$device")
-    case ",$groups," in *",$group,"*) ;; *) [ "$group" -eq 0 ] || groups="$groups,$group" ;; esac
-done
+if [ "$mode" = root ]; then
+    for device in /dev/dri/card* /dev/dri/renderD* /dev/input/event* /dev/snd/*; do
+        [ -c "$device" ] || continue
+        group=$(stat -c '%g' "$device")
+        case ",$groups," in *",$group,"*) ;; *) [ "$group" -eq 0 ] || groups="$groups,$group" ;; esac
+    done
+fi
 [ ! -f /etc/asound.conf ] || mount --bind /etc/asound.conf "$root/etc/asound.conf"
 # The host's resolver, for PPSSPP's ad hoc and infrastructure servers.
 if [ -r /etc/resolv.conf ]; then
@@ -45,23 +97,10 @@ if [ -r /etc/resolv.conf ]; then
     mount --bind "$root/run/resolv.conf" "$root/etc/resolv.conf"
 fi
 
-# bind_ro SOURCE TARGET: binds SOURCE and the mounts below it, read-only.
-# Without recursive mount attributes, each mount in the tree is made
-# read-only in turn; a failure stops the launch.
-bind_ro() {
-    mount --rbind -o ro=recursive "$1" "$2" 2>/dev/null || {
-        mount --rbind "$1" "$2"
-        findmnt -R -l -n -o TARGET "$2" | while IFS= read -r target; do
-            mount -o remount,bind,ro "$target"
-        done
-    }
-}
-
 # The user's own files: /home and every card mounted under /media and /mnt,
-# read-only. PPSSPP runs as nobody and keeps its memory stick (saves, states,
-# settings) in its own save folder. A card mounted after the start appears
-# too, with its own mount options; Gizlet OS mounts TF2 so that only root can
-# write to it.
+# read-only. PPSSPP keeps its memory stick (saves, states, settings) in its
+# own save folder. A card mounted after the start appears too, with its own
+# mount options; Gizlet OS mounts TF2 so that only root can write to it.
 for dir in /home /media /mnt; do
     [ -d "$dir" ] || continue
     bind_ro "$dir" "$root$dir"
@@ -75,28 +114,34 @@ case $games in
         ;;
 esac
 
-# The save folder belongs to PPSSPP's user. Root only hands it over; the
-# files in it are made by bin/start after privileges are dropped.
-chown -R -h "$user:$user" "$save"
+# The save folder belongs to PPSSPP's user: as root, it is handed to nobody;
+# Gizlet OS gives it to the app's user. The files in it are made by bin/start
+# once PPSSPP's user runs it.
+[ "$mode" = user ] || chown -R -h "$user:$user" "$save"
 mount --bind "$save" "$root/save"
 language=en_US
 case ${GIZLET_LANG:-en} in zh*) language=zh_CN ;; esac
 
 input_file=
-if "$app_dir/bin/resolve-input" > "$root/run/input.sh"; then
+if [ -f "$input" ]; then
+    cp "$input" "$root/run/input.sh"
     chmod 644 "$root/run/input.sh"
     input_file=/run/input.sh
-else
-    rm -f "$root/run/input.sh"
 fi
 
 cd "$root"
 pivot_root . .
 umount --internal-only --no-canonicalize --lazy .
-exec env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+set -- env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
     HOME=/save XDG_CONFIG_HOME=/save/config XDG_RUNTIME_DIR=/tmp LANG=C.UTF-8 \
     SDL_VIDEODRIVER=kmsdrm SDL_AUDIODRIVER=alsa \
     GIZLET_PPSSPP_BROWSE="$browse/" GIZLET_PPSSPP_LANGUAGE="$language" \
-    GIZLET_PPSSPP_INPUT="$input_file" \
-    setpriv --reuid=$user --regid=$user --groups="$groups" --no-new-privs --pdeathsig keep \
-    /usr/share/gizlet-ppsspp/start
+    GIZLET_PPSSPP_INPUT="$input_file" setpriv
+if [ "$mode" = root ]; then
+    set -- "$@" --reuid=$user --regid=$user --groups="$groups"
+else
+    # Already the app's user with its groups. As root of the user namespace it
+    # holds every capability there; PPSSPP gets none.
+    set -- "$@" --inh-caps=-all --ambient-caps=-all --bounding-set=-all
+fi
+exec "$@" --no-new-privs --pdeathsig keep /usr/share/gizlet-ppsspp/start

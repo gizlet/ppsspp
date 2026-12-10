@@ -1,17 +1,35 @@
 #!/bin/sh
-# PPSSPP's Gizlet entry script, run as root by `gizlet run` through
-# bin/launch. It starts PPSSPP from the package's read-only runtime in a
-# private mount namespace.
+# PPSSPP's Gizlet entry script, run by `gizlet run` through bin/launch. It
+# starts PPSSPP from the package's read-only runtime in private mount and PID
+# namespaces.
 #
 #   launch [--games DIR]
 #
 # PPSSPP's game browser opens in DIR, which Emulation Center passes; without
 # it, in the TF2 card where it is mounted, else /home.
+#
+# A Gizlet OS that runs apps as root starts this as root: it mounts
+# runtime.sqfs itself and runs PPSSPP as nobody. One that runs each app as its
+# own user mounts runtime.sqfs (the manifest's rootfs) at $GIZLET_ROOTFS
+# first: the namespaces are then made in a user namespace, and PPSSPP keeps
+# the app's user and groups.
 set -eu
 
 app_dir=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
-if [ "$(id -u)" -ne 0 ]; then
-    echo 'PPSSPP needs the Gizlet launcher to mount its runtime.' >&2
+if [ "$(id -u)" -eq 0 ]; then
+    mode=root
+    runtime=$app_dir/runtime.sqfs
+    run_dir=/run
+elif [ -n "${GIZLET_ROOTFS:-}" ]; then
+    mode=user
+    runtime=$GIZLET_ROOTFS
+    run_dir=${TMPDIR:-/tmp}
+    if [ ! -x "$runtime/usr/share/gizlet-ppsspp/start" ]; then
+        echo "PPSSPP's runtime is not mounted at GIZLET_ROOTFS ($runtime)." >&2
+        exit 1
+    fi
+else
+    echo "PPSSPP has to be started by Gizlet OS, which runs it as root or mounts its runtime at GIZLET_ROOTFS: open it from the launcher or Emulation Center, or run 'gizlet run io.gizlet.ppsspp'." >&2
     exit 1
 fi
 
@@ -30,12 +48,23 @@ games=$(readlink -f -- "$games")
 save=${GIZLET_SAVE_DIR:-/opt/gizlet/saves/io.gizlet.ppsspp}
 mkdir -p "$save"
 
-session_dir=$(mktemp -d /run/gizlet-ppsspp.XXXXXX)
-trap 'rmdir "$session_dir/root" "$session_dir" 2>/dev/null || true' EXIT
+session_dir=$(mktemp -d "$run_dir/gizlet-ppsspp.XXXXXX")
+trap 'rm -f -- "$session_dir/input.sh"; rmdir "$session_dir/root" "$session_dir" 2>/dev/null || true' EXIT
 mkdir "$session_dir/root"
+# Controls are resolved here, outside the namespaces, where `gizlet` runs as
+# the user Gizlet OS started this as. Without them PPSSPP uses Gizlet's
+# defaults.
+"$app_dir/bin/resolve-input" > "$session_dir/input.sh" || rm -f "$session_dir/input.sh"
+
 # Slave propagation lets a TF2 card inserted while PPSSPP runs appear in it.
-unshare --mount --propagation slave --pid --fork --kill-child \
-    /bin/sh "$app_dir/bin/session" "$app_dir" "$session_dir/root" "$save" "$games" &
+# A user namespace receives the host's mounts that way too.
+if [ "$mode" = user ]; then
+    set -- --user --map-root-user
+else
+    set --
+fi
+unshare "$@" --mount --propagation slave --pid --fork --kill-child \
+    /bin/sh "$app_dir/bin/session" "$mode" "$runtime" "$session_dir/root" "$save" "$games" "$session_dir/input.sh" &
 session_pid=$!
 # unshare --fork ignores SIGTERM and SIGINT while it waits, so a request to
 # stop goes to the session it forked, which becomes PPSSPP. If that is still

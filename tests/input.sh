@@ -139,6 +139,7 @@ if [ "$mode" = host ]; then
         "$project/scripts/ci.sh" \
         "$project/scripts/package.sh" \
         "$project/tests/smoke.sh" \
+        "$project/tests/no-root.sh" \
         "$project/tests/input.sh"
     do
         sh -n "$script" || fail "syntax check failed: $script"
