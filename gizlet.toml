@@ -45,3 +45,4 @@ actions = { zh-CN = "游戏中按 L2 打开 PPSSPP 菜单" }
 target = "aarch64-unknown-linux-gnu"
 tier = "lite"
 entry = "bin/launch"
+rootfs = "runtime.sqfs"
