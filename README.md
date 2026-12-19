@@ -1,5 +1,7 @@
 # PPSSPP for Gizlet
 
+> **Deprecated, no longer maintained.** Superseded by the shared runtime [runtime-ppsspp](https://github.com/gizlet/runtime-ppsspp).
+
 PPSSPP 1.20.4, built from its upstream source and packaged as a Gizlet app for the R36S. Emulation Center ([gizlet/emulation-center](https://github.com/gizlet/emulation-center)) installs, updates and opens it, and it also runs on its own from the launcher. The package contains no games, BIOS files or game artwork; players open games they already have in PPSSPP's own game browser.
 
 ## What is in the package
